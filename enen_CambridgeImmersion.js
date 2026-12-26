@@ -1,5 +1,5 @@
 /* global api, DOMParser */
-// ODH custom dictionary: Cambridge EN–EN. Personal, on-demand lookup only.
+// ODH custom dictionary: Cambridge EN–EN. Personal, on-demand lookup only. Revision 2.
 class enen_CambridgeImmersion {
   constructor(options = {}) { this.setOptions(options); }
   async displayName() { return 'Cambridge EN–EN (Immersion)'; }
@@ -10,14 +10,26 @@ class enen_CambridgeImmersion {
   async findTerm(input) {
     const word = String(input ?? '').trim().replace(/\s+/g, ' ');
     if (!word || word.length > 120) return [];
-    const slug = encodeURIComponent(word.toLowerCase().replace(/\s+/g, '-'));
-    const url = `https://dictionary.cambridge.org/dictionary/english/${slug}`;
+    const url = `https://dictionary.cambridge.org/search/english/direct/?q=${encodeURIComponent(word)}`;
     try {
       const html = await api.fetch(url);
-      if (typeof html !== 'string' || !html) return [];
+      if (typeof html !== 'string' || !html) {
+        console.warn('[Cambridge Immersion EN-EN r2] No response from Cambridge (possible timeout or access restriction).');
+        return [];
+      }
       const doc = new DOMParser().parseFromString(html, 'text/html');
-      return this.parse(doc, word);
-    } catch (_) { return []; }
+      if (doc.querySelector('#challenge-form, #cf-challenge-running, #cf-turnstile-wrapper') ||
+          /just a moment|security verification|attention required|access denied/i.test(doc.title)) {
+        console.warn('[Cambridge Immersion EN-EN r2] Cambridge returned a verification or access-denied page.');
+        return [];
+      }
+      const notes = this.parse(doc, word);
+      if (!notes.length) console.warn('[Cambridge Immersion EN-EN r2] No matching entry in Cambridge response.');
+      return notes;
+    } catch (error) {
+      console.warn('[Cambridge Immersion EN-EN r2] Script error:', error?.name || 'Error');
+      return [];
+    }
   }
   parse(doc, word) {
     const text = node => (node?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -31,17 +43,20 @@ class enen_CambridgeImmersion {
         return u.protocol === 'https:' && u.hostname === 'dictionary.cambridge.org' ? u.href : '';
       } catch (_) { return ''; }
     };
-    const entries = [...doc.querySelectorAll('.entry-body__el')];
-    if (!entries.length) entries.push(...doc.querySelectorAll('.dictionary .entry, .dictionary .entry-body, .dictionary .di-body'));
+    const entries = [...doc.querySelectorAll('.dictionary .entry-body__el')];
+    if (!entries.length) entries.push(...doc.querySelectorAll('.dictionary .di-body'));
+    if (!entries.length) entries.push(...doc.querySelectorAll('.dictionary .entry-body, .dictionary .entry'));
     if (!entries.length) return [];
     const result = [], seen = new Set();
     const vi = false;
     for (const entry of entries) {
-      const expression = text(entry.querySelector('.headword, .hw, .dhw, .di-title')) || word;
-      const pos = text(entry.querySelector('.posgram, .pos.dpos, .dpos'));
-      const uk = text(entry.querySelector('.uk .ipa, .uk .dipa'));
-      const us = text(entry.querySelector('.us .ipa, .us .dipa'));
-      const ipa = text(entry.querySelector('.pron .ipa, .pron, .ipa, .dipa'));
+      // In the bilingual dictionary the headword and IPA are siblings of the definition body.
+      const headerScope = entry.matches('.di-body') ? entry.parentElement : entry;
+      const expression = text(headerScope.querySelector('.headword, .hw, .dhw, .di-title')) || word;
+      const pos = text(headerScope.querySelector('.posgram, .pos.dpos, .dpos'));
+      const uk = text(headerScope.querySelector('.uk .ipa, .uk .dipa'));
+      const us = text(headerScope.querySelector('.us .ipa, .us .dipa'));
+      const ipa = text(headerScope.querySelector('.pron .ipa, .pron, .ipa, .dipa'));
       const reading = [uk && `UK ${uk}`, us && `US ${us}`].filter(Boolean).join(' · ') || ipa;
       const definitions = [];
       const senses = [...entry.querySelectorAll('.def-block, .ddef_block')];
@@ -63,10 +78,11 @@ class enen_CambridgeImmersion {
         if (definitions.length === 5) break;
       }
       if (!definitions.length) continue;
+      const audios = [audio(headerScope, 'uk'), audio(headerScope, 'us')];
       result.push({
         css: '<style>.imm-pos{font-size:.85em;font-weight:bold;color:#475569}.imm-eg{margin:4px 0 6px;padding-left:20px;font-size:.9em}</style>',
         expression, reading, extrainfo: pos, definitions,
-        audios: [audio(entry, 'uk'), audio(entry, 'us')].filter(Boolean)
+        ...(audios.some(Boolean) ? {audios} : {})
       });
       if (result.length === 3) break;
     }
